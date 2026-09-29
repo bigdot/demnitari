@@ -1,12 +1,12 @@
 name: Deploy
 
-# Publica pe GitHub Pages din master. Cronul re-scrapeaza datele zilnic; un push
-# de cod refoloseste ultimul scrape din cache (deploy rapid, fara re-scrape).
+# Publica pe GitHub Pages din master. Cronul re-scrapeaza datele saptamanal; un
+# push de cod refoloseste ultimul scrape din cache (deploy rapid, fara re-scrape).
 on:
   push:
     branches: [master]
   schedule:
-    - cron: "0 5 * * *" # zilnic ~08:00 RO (05:00 UTC)
+    - cron: "22 4 * * 2" # saptamanal, martea la 04:22 UTC (GitHub il porneste cu ore intarziere)
   workflow_dispatch:
 
 permissions:
