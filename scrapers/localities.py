@@ -7,7 +7,7 @@ published every semester under a new dataset id — update SIRUTA_URL then.
 Row levels (NIV):
   1 = county   ("JUDEŢUL ALBA", plus "MUNICIPIUL BUCUREŞTI" for jud 40)
       -> only used to map SIRUTA's own county codes (Cluj=12, Călărași=51,
-         Giurgiu=52 — NOT the electoral order) to circumscription codes
+         Giurgiu=52 — NOT the electoral order) to constituency codes
   2 = administrative units ("MUNICIPIUL TURDA") — skipped: they duplicate
       their NIV-3 seat locality and users don't type "municipiul"
   3 = actual localities (cities proper, villages, Bucharest sectors)
@@ -24,7 +24,7 @@ import json
 import re
 import unicodedata
 
-from scrapers.circumscriptii import CIRCUMSCRIPTII
+from scrapers.constituencies import CONSTITUENCIES
 
 SIRUTA_URL = (
     "https://data.gov.ro/dataset/721c9059-5f87-4c79-9854-a1d5c18f58d5/"
@@ -32,55 +32,55 @@ SIRUTA_URL = (
 )
 
 # words kept lowercase inside names (Valea lui Mihai, Baia de Arieş...)
-_CONECTIVE = {"lui", "de", "din", "la", "cu", "pe", "sub", "cel", "lu"}
+_CONNECTIVES = {"lui", "de", "din", "la", "cu", "pe", "sub", "cel", "lu"}
 
-_CEDILE = str.maketrans({"Ş": "Ș", "ş": "ș", "Ţ": "Ț", "ţ": "ț"})
+_CEDILLAS = str.maketrans({"Ş": "Ș", "ş": "ș", "Ţ": "Ț", "ţ": "ț"})
 
 
-def _fara_diacritice(s: str) -> str:
+def _strip_diacritics(s: str) -> str:
     n = unicodedata.normalize("NFKD", s)
     return "".join(c for c in n if not unicodedata.combining(c))
 
 
-def _titlecase_ro(nume: str) -> str:
-    cuvinte = []
-    for i, cuvant in enumerate(nume.lower().split()):
-        if i > 0 and cuvant in _CONECTIVE:
-            cuvinte.append(cuvant)
+def _titlecase_ro(name: str) -> str:
+    words = []
+    for i, word in enumerate(name.lower().split()):
+        if i > 0 and word in _CONNECTIVES:
+            words.append(word)
         else:
             # capitalize each hyphenated part: cluj-napoca -> Cluj-Napoca
-            cuvinte.append("-".join(p.capitalize() for p in cuvant.split("-")))
-    return " ".join(cuvinte)
+            words.append("-".join(p.capitalize() for p in word.split("-")))
+    return " ".join(words)
 
 
-def construieste_localitati(csv_text: str) -> list[dict]:
+def build_localities(csv_text: str) -> list[dict]:
     rows = list(csv.DictReader(io.StringIO(csv_text), delimiter=";"))
 
-    # SIRUTA county code -> circumscription code, matched by county name
-    circ_dupa_nume = {
-        _fara_diacritice(c["nume"]).upper(): c["cod"] for c in CIRCUMSCRIPTII
+    # SIRUTA county code -> constituency code, matched by county name
+    const_by_name = {
+        _strip_diacritics(c["nume"]).upper(): c["cod"] for c in CONSTITUENCIES
     }
-    jud_cod: dict[str, str] = {}
+    county_code: dict[str, str] = {}
     for r in rows:
         if r["NIV"] != "1":
             continue
-        nume = re.sub(r"^JUDE\S+\s+", "", r["DENLOC"])  # "JUDEŢUL ALBA" -> "ALBA"
-        if "BUCURE" in nume:
-            jud_cod[r["JUD"]] = "B"
+        name = re.sub(r"^JUDE\S+\s+", "", r["DENLOC"])  # "JUDEŢUL ALBA" -> "ALBA"
+        if "BUCURE" in name:
+            county_code[r["JUD"]] = "B"
         else:
-            jud_cod[r["JUD"]] = circ_dupa_nume[_fara_diacritice(nume).upper()]
+            county_code[r["JUD"]] = const_by_name[_strip_diacritics(name).upper()]
 
-    localitati = []
+    localities = []
     for r in rows:
         if r["NIV"] != "3":
             continue
-        nume = _titlecase_ro(r["DENLOC"].translate(_CEDILE))
-        localitati.append(
+        name = _titlecase_ro(r["DENLOC"].translate(_CEDILLAS))
+        localities.append(
             {
-                "nume": nume,
-                "judet": jud_cod[r["JUD"]],
+                "nume": name,
+                "judet": county_code[r["JUD"]],
                 "siruta": int(r["SIRUTA"]),
-                "cauta": _fara_diacritice(nume).lower(),
+                "cauta": _strip_diacritics(name).lower(),
                 # SIRUTA TIP as a rank: lower = more urban (9 = oraș reședință de
                 # municipiu, 22/23 = sate). Used to order same-name matches so the
                 # city Galați beats the village Galați din Alba.
@@ -88,9 +88,9 @@ def construieste_localitati(csv_text: str) -> list[dict]:
             }
         )
 
-    localitati.append(
+    localities.append(
         {
-            # cdep files national-minority MPs under the Diaspora circumscription
+            # cdep files national-minority MPs under the Diaspora constituency
             # (43), so this entry covers both — searching "minoritati" finds it.
             "nume": "Diaspora (în afara țării) sau minorități naționale",
             "judet": "DIA",
@@ -99,7 +99,7 @@ def construieste_localitati(csv_text: str) -> list[dict]:
             "rang": 0,
         }
     )
-    return localitati
+    return localities
 
 
 if __name__ == "__main__":
@@ -112,9 +112,9 @@ if __name__ == "__main__":
     # data.gov.ro serves no charset header; requests would fall back to
     # ISO-8859-1 and mangle diacritics — the file is UTF-8 with BOM.
     csv_text = Fetcher().get(SIRUTA_URL).content.decode("utf-8-sig")
-    localitati = construieste_localitati(csv_text)
-    assert len(localitati) > 12000, f"suspect de putine localitati: {len(localitati)}"
-    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)  # data/ e generat, poate lipsi
+    localities = build_localities(csv_text)
+    assert len(localities) > 12000, f"suspiciously few localities: {len(localities)}"
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)  # data/ is generated, may be missing
     with open(out, "w", encoding="utf-8") as f:
-        json.dump(localitati, f, ensure_ascii=False, separators=(",", ":"))
-    print(f"ok: {len(localitati)} localitati in {out}")
+        json.dump(localities, f, ensure_ascii=False, separators=(",", ":"))
+    print(f"ok: {len(localities)} localities in {out}")

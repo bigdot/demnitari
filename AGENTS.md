@@ -1,72 +1,82 @@
 # AGENTS.md
 
-Ghid pentru agenți care lucrează în acest repo. Design-ul complet: `docs/SPEC_V1.md`.
+Guide for agents working in this repo. Full design: `docs/SPEC_V1.md`.
 
-**Limba de comunicare: romgleza** — română casual cu loanword-urile englezești
-păstrate ca-atare (zi "box-ul", "commit", "deploy", nu le traduce forțat).
+**Language: English** — chat, docs, comments, identifiers, module and test names,
+log and error messages. **The data format stays Romanian** — keep it as it is:
+JSON field names (`nume`, `partid`, `deputati`, `birouri`, `_rafinare`, …), data
+file and directory names (`parlamentari/`, `sigle/`, `localitati.json`,
+`run/membri`), the LLM prompt + schema in `llm.py`, the UI text, the test
+fixtures. Renaming any of those breaks the published data, the CI data cache and
+the stage 2 cache (`profile_text_hash`).
 
-## Ce e
+## What it is
 
-**demnitari** — site civic: bagi localitatea într-un box, primești parlamentarii
-circumscripției tale (deputați + senatori) cu date de contact. Atât.
+**demnitari** — civic site: type your locality into a box, get the members of
+parliament for your constituency (deputies + senators) with contact data.
+That's it.
 
-Site static (Svelte + Vite) + scrapere Python + un workflow GitHub Actions care
-scrapează zilnic și publică pe GitHub Pages. **Un singur repo**; datele NU se
-versionează — se regenerează la fiecare rulare și se împachetează în deploy.
+Static site (Svelte + Vite) + Python scrapers + one GitHub Actions workflow that
+scrapes weekly and publishes to GitHub Pages. **A single repo**; the data is NOT
+versioned — it is regenerated on every run and packaged into the deploy.
 
 ## Layout
 
-- `scrapers/` — Python (uv + pyproject). `cdep.py`/`senat.py`/`mapare.py` (fetch +
-  parse), `llm.py` (rafinare LLM stage 2), `build.py` (orchestrare), `receipt.py`
-  (state de rulare), `localitati.py` (SIRUTA), `fetch.py`, `assets/indep.svg`.
-- `site/` — frontend Svelte 5 (runes) + Vite, fără SvelteKit. `src/App.svelte`,
+- `scrapers/` — Python (uv + pyproject). `cdep.py`/`senat.py`/`mapping.py` (fetch +
+  parse), `llm.py` (LLM refinement, stage 2), `build.py` (orchestration),
+  `emails.py`/`phones.py`/`links.py` (contact validation + normalization),
+  `receipt.py` (run state), `localities.py` (SIRUTA), `constituencies.py`,
+  `harvest_logos.py`, `fetch.py`, `assets/indep.svg`.
+- `site/` — Svelte 5 frontend (runes) + Vite, no SvelteKit. `src/App.svelte`,
   `Card.svelte`, `SearchBox.svelte`.
-- `tests/` — pytest cu fixtures HTML locale (fără rețea). `fixtures/`.
-- `site/data/` — **generat** (gitignored). Nu-l comite.
+- `tests/` — pytest with local HTML fixtures (no network). `fixtures/`.
+- `site/data/` — **generated** (gitignored). Don't commit it.
 
-## Comenzi
+## Commands
 
 ```sh
-just scrape              # scrape zilnic (stage 1 mecanic + stage 2 LLM) -> site/data
-just scrape --continue   # reia doar membrii incompleți din run/receipt.json
-just scrape --all        # forțează tot prin LLM (ignoră cache-ul)
-just fetch-addresses     # regenerează site/data/localitati.json (SIRUTA)
-just serve               # dev server Vite (cd site && npm run dev)
-just test                # testele (pytest, rapide, offline)
-cd site && npm run build # build de producție -> dist/ (copiază și site/data)
+just scrape              # daily-mode scrape (stage 1 mechanical + stage 2 LLM) -> site/data
+just scrape --continue   # resume only the incomplete members from run/receipt.json
+just scrape --all        # force everything through the LLM (ignore the cache)
+just fetch-addresses     # regenerate site/data/localitati.json (SIRUTA)
+just serve               # Vite dev server (cd site && npm run dev)
+just test                # the tests (pytest, fast, offline)
+cd site && npm run build # production build -> dist/ (also copies site/data)
 ```
 
-`GEMINI_API_KEY` vine din mediu (local: `~/.profile`; CI: secret). **Nu printa
-secrete.** Fără cheie, build-ul merge fără stage 2 (doar mecanic).
+`GEMINI_API_KEY` comes from the environment (local: `~/.profile`; CI: secret).
+**Don't print secrets.** Without the key, the build runs without stage 2
+(mechanical only).
 
-## Pipeline în două etape
+## Two-stage pipeline
 
-- **Stage 1 mecanic** (determinist): parse cdep/senat → entitatea cu contacte.
-  Parserele-s funcții pure HTML→date; fetch-ul e separat (testabil offline).
-- **Stage 2 LLM** (Gemini): rafinează contactele + nume/grup/partid din textul
-  profilului + CV. **Modelul propune, codul verifică** — tot output-ul LLM e
-  validat mecanic (`_valideaza`). Cache pe `profile_text_hash`; rulează doar la
-  schimbare.
+- **Stage 1, mechanical** (deterministic): parse cdep/senat → the entity with
+  contacts. The parsers are pure HTML→data functions; fetching is separate
+  (testable offline).
+- **Stage 2, LLM** (Gemini): refines the contacts + name/group/party from the
+  profile text + CV. **The model proposes, the code verifies** — all LLM output
+  is validated mechanically (`_validate`). Cached on `profile_text_hash`; runs
+  only on change.
 
-Principiu: dacă LLM-ul greșește, **fixezi contextul** (curatezi ce-i dai / completezi
-recordul), NU scoți responsabilități din prompt.
+Principle: if the LLM gets it wrong, **fix the context** (curate what you give
+it / complete the record), do NOT take responsibilities out of the prompt.
 
-## Convenții & gotchas
+## Conventions & gotchas
 
-- **cdep.ro doar cu `www.`** (non-www dă 301).
-- `uid = "cam:idm"` (cam=2 deputați, cam=1 senatori); `idm` NU e unic global.
-- **Grup ≠ partid** (dimensiuni distincte). Fără partid → `partid="Indep."`;
-  minoritarii au `organizatie`, nu partid. `partid_mandat` = partidul cu care a
-  fost ales.
-- `contacts` = un singur obiect: `official_email`, `other_emails[]`, `offices[]`,
+- **cdep.ro only with `www.`** (non-www returns 301).
+- `uid = "cam:idm"` (cam=2 deputies, cam=1 senators); `idm` is NOT globally unique.
+- **Group ≠ party** (distinct dimensions). No party → `partid="Indep."`;
+  minority members have `organizatie`, not a party. `partid_mandat` = the party
+  they were elected with.
+- `contacts` = a single object: `official_email`, `other_emails[]`, `offices[]`,
   `numbers[]` (format `+40...`), `socials[]`, `website`.
-- `text_profil` = doar secțiunile relevante (fără activitate volatilă — altfel
-  cache-ul se strică zilnic).
-- `_rafinare`: `{corecții}` / `{}` (curat, dar cache-abil) / `null` (nerafinat).
-- Receipt (`run/receipt.json`, efemer): stage1/stage2 per membru; `--continue` îl
-  citește. Exit code 2 = publicat dar incomplet.
-- Editează cu Edit/Write, nu cu `sed`. Nu comite tu (User-ul face commit-urile).
+- `text_profil` = only the relevant sections (no volatile activity — otherwise
+  the cache breaks daily).
+- `_rafinare`: `{corrections}` / `{}` (clean, but cacheable) / `null` (not refined).
+- Receipt (`run/receipt.json`, ephemeral): stage1/stage2 per member; `--continue`
+  reads it. Exit code 2 = published but incomplete.
+- Edit with Edit/Write, not with `sed`. Don't commit (the User makes the commits).
 
-## Teste
+## Tests
 
-pytest cu fixtures HTML în `tests/fixtures/` — zero rețea.
+pytest with HTML fixtures in `tests/fixtures/` — zero network.

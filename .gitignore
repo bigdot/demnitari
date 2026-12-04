@@ -13,7 +13,7 @@ tmp/
 run/
 
 # generated data (scraped in CI + built into the Pages artifact; not versioned)
-# EXCEPTIE: localitati.json (nomenclator SIRUTA, tabel de referinta) e versionat —
-# data.gov.ro blocheaza IP-ul runnerului GitHub, deci CI nu-l poate descarca
+# EXCEPTION: localitati.json (SIRUTA nomenclature, reference table) is versioned —
+# data.gov.ro blocks the GitHub runner's IP, so CI cannot download it
 site/data/*
 !site/data/localitati.json

@@ -2,10 +2,10 @@ import { defineConfig } from 'vite'
 import { svelte } from '@sveltejs/vite-plugin-svelte'
 
 export default defineConfig({
-  // relative base: site-ul e servit pe GitHub Pages sub /demnitari/
+  // relative base: the site is served on GitHub Pages under /demnitari/
   base: './',
   plugins: [svelte()],
-  // datele (submodulul site/data) sunt servite direct de dev server din root;
-  // la build le copiaza scriptul din package.json in dist/data
+  // the data (site/data) is served directly by the dev server from the root;
+  // at build time the script in package.json copies it to dist/data
   publicDir: false,
 })

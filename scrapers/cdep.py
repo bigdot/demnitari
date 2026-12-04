@@ -1,22 +1,25 @@
 """Parsers for cdep.ro (Parlamentul României) — both chambers.
 
-The circumscription-grouped list lives at:
-    https://www.cdep.ro/ords/pls/parlam/structura2015.de?leg=<an>&par=C          (deputati, cam=2)
-    https://www.cdep.ro/ords/pls/parlam/structura2015.de?leg=<an>&par=C&cam=1    (senatori)
+The constituency-grouped list lives at:
+    https://www.cdep.ro/ords/pls/parlam/structura2015.de?leg=<an>&par=C          (deputies, cam=2)
+    https://www.cdep.ro/ords/pls/parlam/structura2015.de?leg=<an>&par=C&cam=1    (senators)
 
 HTML layout (same for both chambers):
-  - one <table> per group of rows; circumscription headers are rows like
+  - one <table> per group of rows; constituency headers are rows like
         <tr><th colspan=4 bgcolor="#e0e0e0">Circumscriptia electorala nr. 1 -
             <a href=".../structura2015.ce?cir=1&leg=2024">ALBA</a></th></tr>
     NB: the displayed number ("nr. 1") is authoritative; the `cir=` URL param
     is a different internal id (off by one for some counties) — never use it.
-  - member rows follow their circumscription header:
+  - member rows follow their constituency header:
         td[0] row number "1."
         td[1] <a href=".../structura2015.mp?idm=18&cam=2&leg=2024">Bara Nicolae-Adrian</a>
         td[2] <a href=".../structura2015.gp?idg=1&leg=2024">PSD<br></a>  (group, short name)
         td[3] contact cell: optional <a href="mailto:...">, optional external links.
               Data-quality quirk: external links are sometimes double-prefixed
               ("http://https://x.com/...") — strip the bogus leading "http://".
+
+The dict keys of the parsed records (nume, deputati, birouri, ...) are the
+Romanian data model and stay Romanian; only the code around them is English.
 """
 
 from __future__ import annotations
@@ -26,7 +29,7 @@ from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
 
-from scrapers import emailuri, linkuri, telefoane
+from scrapers import emails, links, phones
 
 BASE ="https://www.cdep.ro"
 
@@ -34,13 +37,13 @@ BASE ="https://www.cdep.ro"
 # History entries without an explicit "din <luna> <an>" started with the mandate.
 LEG_START = "2024-12"
 
-_CIRC_RE = re.compile(r"Circumscriptia electorala nr\.\s*(\d+)\s*-")
+_CONST_RE = re.compile(r"Circumscriptia electorala nr\.\s*(\d+)\s*-")
 _IDM_RE = re.compile(r"idm=(\d+)")
 
 # Romanian month abbreviations as rendered on cdep.ro ("- din  iun. 2026")
-_LUNI = {"ian": 1, "feb": 2, "mar": 3, "apr": 4, "mai": 5, "iun": 6,
-         "iul": 7, "aug": 8, "sep": 9, "oct": 10, "noi": 11, "nov": 11, "dec": 12}
-_DATA_RE = re.compile(r"(%s)\.?\s+(\d{4})" % "|".join(_LUNI))
+_MONTHS = {"ian": 1, "feb": 2, "mar": 3, "apr": 4, "mai": 5, "iun": 6,
+           "iul": 7, "aug": 8, "sep": 9, "oct": 10, "noi": 11, "nov": 11, "dec": 12}
+_DATE_RE = re.compile(r"(%s)\.?\s+(\d{4})" % "|".join(_MONTHS))
 
 
 def _clean_external(href: str) -> str:
@@ -48,85 +51,85 @@ def _clean_external(href: str) -> str:
     return re.sub(r"^http://(?=https?://)", "", href.strip())
 
 
-def parse_lista(html: str) -> list[dict]:
-    """Parse the par=C list into circumscriptions with their members.
+def parse_list(html: str) -> list[dict]:
+    """Parse the par=C list into constituencies with their members.
 
-    Returns: [{"nr": 1, "nume": "ALBA", "deputati": [membru, ...]}, ...]
-    ordered by circumscription number as rendered in the page.
+    Returns: [{"nr": 1, "nume": "ALBA", "deputati": [member, ...]}, ...]
+    ordered by constituency number as rendered in the page.
     """
     soup = BeautifulSoup(html, "lxml")
-    circumscriptii: list[dict] = []
-    curenta: dict | None = None
+    constituencies: list[dict] = []
+    current: dict | None = None
 
     for tr in soup.find_all("tr"):
         th = tr.find("th", string=None)
         header_text = tr.get_text(" ", strip=True)
-        m = _CIRC_RE.search(header_text) if th else None
+        m = _CONST_RE.search(header_text) if th else None
         if m and tr.find("th"):
-            nume_link = tr.find("a")
-            curenta = {
+            name_link = tr.find("a")
+            current = {
                 "nr": int(m.group(1)),
-                "nume": nume_link.get_text(strip=True) if nume_link else "",
+                "nume": name_link.get_text(strip=True) if name_link else "",
                 "deputati": [],
             }
-            circumscriptii.append(curenta)
+            constituencies.append(current)
             continue
 
-        if curenta is None:
+        if current is None:
             continue
-        profil = tr.find("a", href=_IDM_RE)
-        if not profil:
+        profile_link = tr.find("a", href=_IDM_RE)
+        if not profile_link:
             continue
 
-        href = profil["href"]
+        href = profile_link["href"]
         idm = int(_IDM_RE.search(href).group(1))
 
         # group cell: "<a>PSD<br> afiliat</a>" for members merely affiliated to
         # a group (not full members). Use a separator so the two aren't glued
         # into "PSDafiliat"; split the suffix into a flag.
-        grup_link = tr.find("a", href=re.compile(r"structura2015\.gp\?"))
-        grup = grup_link.get_text(" ", strip=True) if grup_link else None
-        afiliat_grup = False
-        if grup and grup.lower().endswith("afiliat"):
-            grup = grup[: -len("afiliat")].strip()
-            afiliat_grup = True
+        group_link = tr.find("a", href=re.compile(r"structura2015\.gp\?"))
+        group = group_link.get_text(" ", strip=True) if group_link else None
+        group_affiliated = False
+        if group and group.lower().endswith("afiliat"):
+            group = group[: -len("afiliat")].strip()
+            group_affiliated = True
 
         email = None
-        linkuri = []
+        ext_links = []
         for a in tr.find_all("a", href=True):
             h = a["href"]
             if h.startswith("mailto:") and "webmaster" not in h:
-                # cdep mai pune si URL-uri sub mailto: (ex: un link de tiktok)
-                adresa = h.removeprefix("mailto:").strip()
-                if emailuri.e_valid(adresa):
-                    email = adresa
+                # cdep also puts URLs under mailto: (e.g. a tiktok link)
+                address = h.removeprefix("mailto:").strip()
+                if emails.is_valid(address):
+                    email = address
             elif h.startswith("http") and "cdep.ro" not in h:
-                linkuri.append(_clean_external(h))
+                ext_links.append(_clean_external(h))
 
-        curenta["deputati"].append(
+        current["deputati"].append(
             {
                 "idm": idm,
-                "nume_complet": profil.get_text(strip=True),
-                "grup": grup,
-                "afiliat_grup": afiliat_grup,
+                "nume_complet": profile_link.get_text(strip=True),
+                "grup": group,
+                "afiliat_grup": group_affiliated,
                 "email": email,
-                "linkuri": linkuri,
+                "linkuri": ext_links,
                 "profil_url": urljoin(BASE, href),
             }
         )
 
-    return circumscriptii
+    return constituencies
 
 
-def _data_ym(text: str) -> str | None:
+def _date_ym(text: str) -> str | None:
     """'iun. 2026' -> '2026-06' (Romanian month abbreviations)."""
-    m = _DATA_RE.search(text)
+    m = _DATE_RE.search(text)
     if not m:
         return None
-    return f"{m.group(2)}-{_LUNI[m.group(1)]:02d}"
+    return f"{m.group(2)}-{_MONTHS[m.group(1)]:02d}"
 
 
-def _istoric_din_sectiune(box) -> tuple[str | None, dict[str, str]]:
+def _history_from_section(box) -> tuple[str | None, dict[str, str]]:
     """Parse one mp-info-box2025 history section (party or group).
 
     Entries are <td> cells holding <a>NAME</a> plus an optional annotation:
@@ -137,33 +140,33 @@ def _istoric_din_sectiune(box) -> tuple[str | None, dict[str, str]]:
     An entry without "până în" is the current one. History keys are
     "<start>_<end>" in YYYY-MM, start defaulting to LEG_START.
     """
-    curent = None
-    istoric: dict[str, str] = {}
+    current = None
+    history: dict[str, str] = {}
     for td in box.find_all("td"):
         a = td.find("a", href=re.compile(r"structura2015\.(fp|gp)\?"))
         if not a:
             continue
-        nume = a.get_text(" ", strip=True)
-        anotare = td.get_text(" ", strip=True).replace(nume, "", 1)
-        if "până în" in anotare:
+        name = a.get_text(" ", strip=True)
+        annotation = td.get_text(" ", strip=True).replace(name, "", 1)
+        if "până în" in annotation:
             start = None
-            if "din" in anotare.split("până în")[0]:
-                start = _data_ym(anotare.split("până în")[0])
-            end = _data_ym(anotare.split("până în")[1])
-            istoric[f"{start or LEG_START}_{end}"] = nume
+            if "din" in annotation.split("până în")[0]:
+                start = _date_ym(annotation.split("până în")[0])
+            end = _date_ym(annotation.split("până în")[1])
+            history[f"{start or LEG_START}_{end}"] = name
         else:
-            curent = nume
-    return curent, istoric
+            current = name
+    return current, history
 
 
-def _logo_formatiuni(soup) -> dict[str, str]:
+def _formation_logos(soup) -> dict[str, str]:
     """{formation name -> /aleg/ logo URL} for every party (Formaţiunea
     politică) and minority organization (Organizaţia minorităţilor naţionale)
-    row. Covers current AND former formations, so each has its sigil from the
+    row. Covers current AND former formations, so each has its logo from the
     member's own profile — even parties no longer in Parliament."""
     logos: dict[str, str] = {}
-    for titlu in ("formatiunea politica", "organiza"):
-        box = _sectiune(soup, titlu)
+    for title in ("formatiunea politica", "organiza"):
+        box = _section(soup, title)
         if box is None:
             continue
         for tr in box.find_all("tr"):
@@ -174,7 +177,7 @@ def _logo_formatiuni(soup) -> dict[str, str]:
     return logos
 
 
-def _sectiune(soup, titlu_prefix: str):
+def _section(soup, title_prefix: str):
     """Find the mp-info-box2025 whose <h4> starts with the given prefix
     (diacritics-insensitive, e.g. 'formatiunea politica')."""
     import unicodedata
@@ -185,12 +188,12 @@ def _sectiune(soup, titlu_prefix: str):
 
     for box in soup.find_all("div", class_="mp-info-box2025"):
         h4 = box.find("h4")
-        if h4 and norm(h4.get_text(strip=True)).startswith(titlu_prefix):
+        if h4 and norm(h4.get_text(strip=True)).startswith(title_prefix):
             return box
     return None
 
 
-def parse_profil(html: str) -> dict:
+def parse_profile(html: str) -> dict:
     """Parse a member profile page (same template for both chambers).
 
     Name comes from the mp-profile-name2025 element as "Prenume NUME" —
@@ -200,99 +203,99 @@ def parse_profil(html: str) -> dict:
     """
     soup = BeautifulSoup(html, "lxml")
 
-    nume_el = soup.find(class_="mp-profile-name2025")
-    if nume_el is None:
+    name_el = soup.find(class_="mp-profile-name2025")
+    if name_el is None:
         # ORDS occasionally serves a 200 with an empty/error body; make it
         # a clear signal so the caller can refetch instead of AttributeError
-        raise ValueError("profil fara element mp-profile-name2025 (raspuns invalid?)")
+        raise ValueError("profile without the mp-profile-name2025 element (invalid response?)")
     # element format: "Prenume NUME<br>funcție" — the name is before the first
     # <br>; a function ("chestor/vicepreşedinte/secretar al Camerei...") follows
     # it. Drop the <br> and everything after so the function stays out of the name.
-    br = nume_el.find("br")
+    br = name_el.find("br")
     if br is not None:
         for sib in list(br.next_siblings):
             sib.extract()
         br.extract()
-    nume_toks, prenume_toks = [], []
-    for tok in nume_el.get_text(" ", strip=True).split():
-        (nume_toks if tok.isupper() else prenume_toks).append(tok)
+    surname_toks, given_toks = [], []
+    for tok in name_el.get_text(" ", strip=True).split():
+        (surname_toks if tok.isupper() else given_toks).append(tok)
 
-    partid, partide_prec = (None, {})
-    box = _sectiune(soup, "formatiunea politica")
+    party, prev_parties = (None, {})
+    box = _section(soup, "formatiunea politica")
     if box:
-        partid, partide_prec = _istoric_din_sectiune(box)
+        party, prev_parties = _history_from_section(box)
 
     # National-minority MPs have no "Formaţiunea politică" section; instead they
     # have "Organizaţia minorităţilor naţionale" naming their minority
     # organization (legally NOT a party — Constitution art. 62 — so it goes in
     # its own field, not `partid`).
-    organizatie = None
-    box_org = _sectiune(soup, "organiza")
+    organization = None
+    box_org = _section(soup, "organiza")
     if box_org:
         a = box_org.find("a", href=re.compile(r"structura2015\.fp"))
         if a:
-            organizatie = a.get_text(" ", strip=True)
+            organization = a.get_text(" ", strip=True)
 
-    grup, grupuri_prec = (None, {})
-    box = _sectiune(soup, "grupul parlamentar")
+    group, prev_groups = (None, {})
+    box = _section(soup, "grupul parlamentar")
     if box:
-        grup, grupuri_prec = _istoric_din_sectiune(box)
+        group, prev_groups = _history_from_section(box)
 
-    foto_el = soup.find("img", src=re.compile(r"^/parlamentari/"))
+    photo_el = soup.find("img", src=re.compile(r"^/parlamentari/"))
 
-    circ_m = re.search(r"circumscrip\w*\s+electoral\w*\s+nr\.?\s*(\d+)",
-                       soup.get_text(" ", strip=True), re.IGNORECASE)
+    const_m = re.search(r"circumscrip\w*\s+electoral\w*\s+nr\.?\s*(\d+)",
+                        soup.get_text(" ", strip=True), re.IGNORECASE)
 
     cv_link = soup.find("a", href=re.compile(r"idm=\d+[^\"]*pag=0"))
 
     # Office addresses as raw lines. No emoji/phone/site untangling here —
     # members format this section however they like (see Oana Murariu). The
     # LLM refinement stage (stage 2) cleans and splits contacts out of it.
-    birouri = []
-    box = _sectiune(soup, "biroul parlamentar")
+    offices = []
+    box = _section(soup, "biroul parlamentar")
     if box:
-        for linie in box.get_text("\n", strip=True).split("\n"):
-            linie = linie.strip().rstrip(";").strip()
-            if linie and "@" not in linie and not linie.lower().startswith("biroul parlamentar"):
-                birouri.append(linie)
+        for line in box.get_text("\n", strip=True).split("\n"):
+            line = line.strip().rstrip(";").strip()
+            if line and "@" not in line and not line.lower().startswith("biroul parlamentar"):
+                offices.append(line)
 
     import unicodedata
-    grup_norm = "".join(c for c in unicodedata.normalize("NFKD", grup or "")
-                        if not unicodedata.combining(c)).lower()
+    group_norm = "".join(c for c in unicodedata.normalize("NFKD", group or "")
+                         if not unicodedata.combining(c)).lower()
 
     # LLM context: ONLY the relevant sections, not the whole page. Feeding the
     # full profile (committees, friendship groups, activity counters, ...) added
     # noise that made the LLM inconsistent run-to-run. A small, focused, stable
     # context -> deterministic output, and a stable profile_text_hash.
-    parti = []
+    parts = []
     name_box = soup.find(class_="mp-profile-name2025")
     if name_box:
-        parti.append(name_box.get_text(" ", strip=True))
-    detalii = soup.find(class_="mp-profile-details2025")
-    if detalii:
-        parti.append(detalii.get_text(" ", strip=True))
-    for titlu in ("formatiunea politica", "organiza", "grupul parlamentar",
+        parts.append(name_box.get_text(" ", strip=True))
+    details = soup.find(class_="mp-profile-details2025")
+    if details:
+        parts.append(details.get_text(" ", strip=True))
+    for title in ("formatiunea politica", "organiza", "grupul parlamentar",
                   "biroul parlamentar"):
-        box = _sectiune(soup, titlu)
+        box = _section(soup, title)
         if box is not None:
-            parti.append(box.get_text("\n", strip=True))
-    text_profil = re.sub(r"\n{2,}", "\n", "\n".join(parti))
+            parts.append(box.get_text("\n", strip=True))
+    profile_text = re.sub(r"\n{2,}", "\n", "\n".join(parts))
 
     return {
-        "nume": " ".join(nume_toks),
-        "prenume": " ".join(prenume_toks),
-        "partid": partid,
-        "partide_precedente": partide_prec,
-        "organizatie": organizatie,  # minority organization (not a party)
-        "grup_parlamentar": grup,
-        "grupuri_parlamentare_precedente": grupuri_prec,
-        "afiliat": bool(grup) and "neafilia" not in grup_norm,
-        "foto": urljoin(BASE, foto_el["src"]) if foto_el else None,
-        "circumscriptie_nr": int(circ_m.group(1)) if circ_m else None,
+        "nume": " ".join(surname_toks),
+        "prenume": " ".join(given_toks),
+        "partid": party,
+        "partide_precedente": prev_parties,
+        "organizatie": organization,  # minority organization (not a party)
+        "grup_parlamentar": group,
+        "grupuri_parlamentare_precedente": prev_groups,
+        "afiliat": bool(group) and "neafilia" not in group_norm,
+        "foto": urljoin(BASE, photo_el["src"]) if photo_el else None,
+        "circumscriptie_nr": int(const_m.group(1)) if const_m else None,
         "cv_url": urljoin(BASE, cv_link["href"]) if cv_link else None,
-        "birouri": birouri,
-        "text_profil": text_profil,
-        "logo_formatiuni": _logo_formatiuni(soup),  # {formatiune -> logo URL}
+        "birouri": offices,
+        "text_profil": profile_text,
+        "logo_formatiuni": _formation_logos(soup),  # {formation -> logo URL}
     }
 
 
@@ -324,11 +327,11 @@ def cv_text(html: str) -> str:
     return _cv_soup(html).get_text(" ", strip=True)
 
 
-CV_ANTET = 600      # the top of the CV (name, address, own contacts), sent as is
+CV_HEADER = 600      # the top of the CV (name, address, own contacts), sent as is
 CV_CONTEXT = (200, 80)  # characters kept before / after a contact found below it
 
 
-def cv_contacte(text: str) -> str:
+def cv_contacts(text: str) -> str:
     """What stage 2 gets from a CV: the header + every contact found in the rest
     of it, each with the text around it.
 
@@ -337,37 +340,40 @@ def cv_contacte(text: str) -> str:
     sits past it) the emails / phones / URLs are located mechanically over the
     WHOLE CV and handed over with enough context to tell whose they are
     ("Editor al blogului www.x.ro" vs "Universitatea Y, site de internet www.y.ro").
+
+    The output is part of the (Romanian) LLM prompt and of the cache hash, so
+    its labels — "ANTET:", "CONTACT [...] CONTEXT:", "telefon" — stay as they are.
     """
     text = " ".join((text or "").split())
     if not text:
         return ""
-    gasite = sorted(
-        [(s, e, "email", v) for s, e, v in emailuri.pozitii(text)]
-        + [(s, e, "telefon", v) for s, e, v in telefoane.pozitii(text)]
-        + [(s, e, "url", v) for s, e, v in linkuri.pozitii(text)])
-    emailuri_span = [(s, e) for s, e, tip, _ in gasite if tip == "email"]
-    fragmente: list[dict] = []
-    vazute: set[str] = set()
-    for s, e, tip, v in gasite:
-        if tip == "url" and any(a <= s and e <= b for a, b in emailuri_span):
-            continue  # domeniul unui email, nu un link
-        cheie = v.lower().rstrip("/")
-        if cheie in vazute:
-            continue  # aceeasi valoare, mai jos in CV — prima aparitie ajunge
-        vazute.add(cheie)
-        if s < CV_ANTET:
-            continue  # modelul il vede deja in antet
-        if fragmente and s - fragmente[-1]["e"] < CV_CONTEXT[1]:
-            fragmente[-1]["valori"].append(f"{tip}: {v}")  # acelasi loc din CV
-            fragmente[-1]["e"] = e
+    found = sorted(
+        [(s, e, "email", v) for s, e, v in emails.positions(text)]
+        + [(s, e, "telefon", v) for s, e, v in phones.positions(text)]
+        + [(s, e, "url", v) for s, e, v in links.positions(text)])
+    email_spans = [(s, e) for s, e, kind, _ in found if kind == "email"]
+    fragments: list[dict] = []
+    seen: set[str] = set()
+    for s, e, kind, v in found:
+        if kind == "url" and any(a <= s and e <= b for a, b in email_spans):
+            continue  # the domain of an email, not a link
+        key = v.lower().rstrip("/")
+        if key in seen:
+            continue  # same value, further down the CV — the first occurrence is enough
+        seen.add(key)
+        if s < CV_HEADER:
+            continue  # the model already sees it in the header
+        if fragments and s - fragments[-1]["e"] < CV_CONTEXT[1]:
+            fragments[-1]["values"].append(f"{kind}: {v}")  # same place in the CV
+            fragments[-1]["e"] = e
         else:
-            fragmente.append({"s": s, "e": e, "valori": [f"{tip}: {v}"]})
+            fragments.append({"s": s, "e": e, "values": [f"{kind}: {v}"]})
 
-    linii = [f"ANTET: {text[:CV_ANTET]}"]
-    for f in fragmente:
-        context = text[max(CV_ANTET, f["s"] - CV_CONTEXT[0]):f["e"] + CV_CONTEXT[1]]
-        linii.append(f"CONTACT [{'; '.join(f['valori'])}] CONTEXT: …{context}…")
-    return "\n".join(linii)
+    lines = [f"ANTET: {text[:CV_HEADER]}"]
+    for f in fragments:
+        context = text[max(CV_HEADER, f["s"] - CV_CONTEXT[0]):f["e"] + CV_CONTEXT[1]]
+        lines.append(f"CONTACT [{'; '.join(f['values'])}] CONTEXT: …{context}…")
+    return "\n".join(lines)
 
 
 def parse_cv(html: str) -> dict:
@@ -378,23 +384,23 @@ def parse_cv(html: str) -> dict:
     Instead of parsing each format, strip the site chrome (header, footer,
     social bars — which carry the institution's own facebook/twitter links
     on every page) and regex the remaining content for emails and socials.
-    Official @cdep.ro / @senat.ro addresses are contact_parlamentar, not
-    "alte_contacte", so they are excluded here.
+    Official @cdep.ro / @senat.ro addresses are the parliamentary contact, not
+    "other contacts", so they are excluded here.
     """
     soup = _cv_soup(html)
 
-    contacte: dict[str, str] = {}
+    contacts: dict[str, str] = {}
 
     text = soup.get_text(" ", strip=True)
-    for email in emailuri.gaseste(text):
+    for email in emails.find(text):
         if not email.lower().endswith(("@cdep.ro", "@senat.ro")):
-            contacte["email"] = email
+            contacts["email"] = email
             break
 
     for a in soup.find_all("a", href=True):
         href = _clean_external(a["href"])
-        for retea, pat in _SOCIAL.items():
-            if retea not in contacte and pat.match(href):
-                contacte[retea] = href
+        for network, pat in _SOCIAL.items():
+            if network not in contacts and pat.match(href):
+                contacts[network] = href
 
-    return contacte
+    return contacts

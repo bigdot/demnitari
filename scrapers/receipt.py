@@ -5,6 +5,8 @@ scrape) and stage2 (LLM refinement). If a run is partial (e.g. Gemini 503s on
 a batch), `scrape --continue` reads the receipt and redoes only the members
 whose stages didn't pass — re-fetching just those, not all ~464. `attempts`
 caps how many times the CI retry loop keeps going before giving up.
+
+The JSON keys on disk ("data", "membri") are Romanian and stay that way.
 """
 
 from __future__ import annotations
@@ -12,15 +14,15 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-FISIER = "receipt.json"
+FILENAME = "receipt.json"
 
 
-def cale(run_dir) -> Path:
-    return Path(run_dir) / FISIER
+def path(run_dir) -> Path:
+    return Path(run_dir) / FILENAME
 
 
-def incarca(run_dir) -> dict | None:
-    p = cale(run_dir)
+def load(run_dir) -> dict | None:
+    p = path(run_dir)
     if not p.exists():
         return None
     try:
@@ -29,28 +31,28 @@ def incarca(run_dir) -> dict | None:
         return None
 
 
-def salveaza(run_dir, rec: dict) -> None:
-    p = cale(run_dir)
+def save(run_dir, rec: dict) -> None:
+    p = path(run_dir)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(rec, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
-def nou(data: str) -> dict:
-    return {"data": data, "attempts": 1, "membri": {}}
+def new(date: str) -> dict:
+    return {"data": date, "attempts": 1, "membri": {}}
 
 
-def marcheaza(rec: dict, uid: str, *, s1: bool | None = None, s2: bool | None = None) -> None:
-    stare = rec["membri"].setdefault(uid, {})
+def mark(rec: dict, uid: str, *, s1: bool | None = None, s2: bool | None = None) -> None:
+    state = rec["membri"].setdefault(uid, {})
     if s1 is not None:
-        stare["s1"] = s1
+        state["s1"] = s1
     if s2 is not None:
-        stare["s2"] = s2
+        state["s2"] = s2
 
 
-def incompleti(rec: dict) -> set[str]:
+def incomplete(rec: dict) -> set[str]:
     """uids whose stage1 or stage2 hasn't passed yet."""
     return {uid for uid, s in rec["membri"].items() if not (s.get("s1") and s.get("s2"))}
 
 
-def e_complet(rec: dict) -> bool:
-    return not incompleti(rec)
+def is_complete(rec: dict) -> bool:
+    return not incomplete(rec)

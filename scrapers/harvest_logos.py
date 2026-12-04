@@ -1,12 +1,12 @@
-"""Standalone: harvest party sigils from cdep profiles into site/data/sigle/.
+"""Standalone: harvest party logos from cdep profiles into site/data/sigle/.
 
 For every party a member has ever been in (current AND former), the logo is in
 that member's own 'Formaţiunea politică' section — so even parties no longer in
-Parliament have a sigil somewhere. This scans all published members' profiles,
+Parliament have a logo somewhere. This scans all published members' profiles,
 downloads each unique party logo, and writes a manifest {party name -> path}.
 
 Run manually for now to build the frontend:
-    uv run python -m scrapers.harvest_sigle
+    uv run python -m scrapers.harvest_logos
 Folded into the daily scrape later.
 """
 
@@ -18,24 +18,24 @@ from pathlib import Path
 
 from bs4 import BeautifulSoup
 
-from scrapers.cdep import _sectiune
+from scrapers.cdep import _section
 from scrapers.fetch import Fetcher
 
 DATA = Path("site/data")
 OUT = DATA / "sigle"
 
-# formations with no cdep logo but a manufactured sigil bundled in the repo
+# formations with no cdep logo but a manufactured logo bundled in the repo
 # (e.g. MPs elected as independents). The files are committed; not downloaded.
 MANUAL = {"Indep.": "sigle/indep.svg"}
 
 
-def logo_formatiuni(html: str) -> dict[str, str]:
+def formation_logos(html: str) -> dict[str, str]:
     """{name -> /aleg/ logo URL} for every party (Formaţiunea politică) AND
     minority organization (Organizaţia minorităţilor naţionale) row."""
     soup = BeautifulSoup(html, "lxml")
     logos: dict[str, str] = {}
-    for titlu in ("formatiunea politica", "organiza"):
-        box = _sectiune(soup, titlu)
+    for title in ("formatiunea politica", "organiza"):
+        box = _section(soup, title)
         if box is None:
             continue
         for tr in box.find_all("tr"):
@@ -54,53 +54,53 @@ def main() -> None:
 
     # every party a member has been in (current + former), and one profile that
     # contains it — we only need ONE member per party, not all 464 profiles.
-    nevoie: set[str] = set()
-    profil_pentru: dict[str, str] = {}
+    needed: set[str] = set()
+    profile_for: dict[str, str] = {}
     for f in (DATA / "parlamentari").glob("*.json"):
         d = json.loads(f.read_text(encoding="utf-8"))
         for m in d["deputati"] + d["senatori"]:
-            partide = list((m.get("partide_precedente") or {}).values())
+            parties = list((m.get("partide_precedente") or {}).values())
             if m.get("partid_long"):
-                partide.append(m["partid_long"])
+                parties.append(m["partid_long"])
             if m.get("organizatie"):  # minority organizations
-                partide.append(m["organizatie"])
-            for p in partide:
-                nevoie.add(p)
-                profil_pentru.setdefault(p, m["profil_url"])
+                parties.append(m["organizatie"])
+            for p in parties:
+                needed.add(p)
+                profile_for.setdefault(p, m["profil_url"])
 
     # minimal set of profiles that covers every party (one per party; a
-    # traseist's profile covers several, so the union is small)
-    urls = sorted(set(profil_pentru.values()))
-    print(f"{len(nevoie)} partide, {len(urls)} profiluri de fetchuit")
+    # party-switcher's profile covers several, so the union is small)
+    urls = sorted(set(profile_for.values()))
+    print(f"{len(needed)} parties, {len(urls)} profiles to fetch")
 
-    partid_logo: dict[str, str] = {}
+    party_logo: dict[str, str] = {}
     for i, url in enumerate(urls, 1):
-        for nume, logo in logo_formatiuni(fetcher.get(url).text).items():
-            partid_logo.setdefault(nume, logo)
-        print(f"  {i}/{len(urls)} — {len(partid_logo)}/{len(nevoie)} sigle")
-        if nevoie <= partid_logo.keys():
-            break  # avem toate
+        for name, logo in formation_logos(fetcher.get(url).text).items():
+            party_logo.setdefault(name, logo)
+        print(f"  {i}/{len(urls)} — {len(party_logo)}/{len(needed)} logos")
+        if needed <= party_logo.keys():
+            break  # we have them all
 
     OUT.mkdir(parents=True, exist_ok=True)
     manifest: dict[str, str] = {}
-    for nume in sorted(nevoie):
-        if nume in MANUAL:  # manufactured sigil (already in repo)
-            manifest[nume] = MANUAL[nume]
-            print(f"  {nume} -> {MANUAL[nume]} (fabricat)")
+    for name in sorted(needed):
+        if name in MANUAL:  # manufactured logo (already in repo)
+            manifest[name] = MANUAL[name]
+            print(f"  {name} -> {MANUAL[name]} (manufactured)")
             continue
-        logo = partid_logo.get(nume)
+        logo = party_logo.get(name)
         if not logo:
-            print(f"  FARA SIGLA: {nume}")  # markers like 'Fără adeziune...'
+            print(f"  NO LOGO: {name}")  # markers like 'Fără adeziune...'
             continue
         fname = logo.rsplit("/", 1)[-1]  # e.g. psd2016.jpg
         (OUT / fname).write_bytes(fetcher.get(logo).content)
-        manifest[nume] = f"sigle/{fname}"
-        print(f"  {nume} -> {fname}")
+        manifest[name] = f"sigle/{fname}"
+        print(f"  {name} -> {fname}")
 
     (OUT / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8"
     )
-    print(f"ok: {len(manifest)}/{len(nevoie)} sigle in {OUT}")
+    print(f"ok: {len(manifest)}/{len(needed)} logos in {OUT}")
 
 
 if __name__ == "__main__":

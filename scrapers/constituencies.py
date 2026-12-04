@@ -1,8 +1,8 @@
-"""The 43 electoral circumscriptions (fixed by law: 41 counties in
+"""The 43 electoral constituencies (fixed by law: 41 counties in
 alphabetical order + Bucharest (42) + Diaspora (43)). Codes are the
 standard county abbreviations; B for Bucharest, DIA for Diaspora."""
 
-CIRCUMSCRIPTII = [
+CONSTITUENCIES = [
     {"nr": 1, "cod": "AB", "nume": "Alba"},
     {"nr": 2, "cod": "AR", "nume": "Arad"},
     {"nr": 3, "cod": "AG", "nume": "Argeș"},
@@ -48,8 +48,8 @@ CIRCUMSCRIPTII = [
     {"nr": 43, "cod": "DIA", "nume": "Diaspora"},
 ]
 
-_BY_NR = {c["nr"]: c for c in CIRCUMSCRIPTII}
+_BY_NR = {c["nr"]: c for c in CONSTITUENCIES}
 
 
-def cod_pentru_nr(nr: int) -> str:
+def code_for_nr(nr: int) -> str:
     return _BY_NR[nr]["cod"]

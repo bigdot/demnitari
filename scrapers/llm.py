@@ -15,6 +15,9 @@ ids (gemini-2.5-flash is gone; use gemini-3.6-flash as of 2026-09).
 Caching: the caller passes each member's profile_text_hash. Refinement
 only runs when the hash changed since the last build, so steady-state
 LLM usage is ~zero.
+
+The prompt and the JSON schema are Romanian on purpose (Romanian source text,
+Romanian data model) and are NOT to be translated.
 """
 
 from __future__ import annotations
@@ -27,7 +30,7 @@ import threading
 
 import requests
 
-from scrapers import emailuri, linkuri
+from scrapers import emails, links
 
 log =logging.getLogger("demnitari.llm")
 
@@ -49,8 +52,8 @@ MODELS = [m.strip() for m in os.environ.get(
 API_KEY_ENV = os.environ.get("LLM_API_KEY_ENV", "GEMINI_API_KEY")
 
 # known parliamentary groups (2024-2028) — the LLM's grup must be one of these
-GRUPURI = {"PSD", "AUR", "PNL", "USR", "UDMR", "UPR", "POT", "SOS RO",
-           "Minorități", "Minoritati", "Neafiliați", "Neafiliati"}
+GROUPS = {"PSD", "AUR", "PNL", "USR", "UDMR", "UPR", "POT", "SOS RO",
+          "Minorități", "Minoritati", "Neafiliați", "Neafiliati"}
 
 SCHEMA = """{
   "nume": "<numele de familie, DOAR familia, fara functii sau titluri>",
@@ -70,29 +73,29 @@ SCHEMA = """{
 }"""
 
 
-def hash_text(*parti: str) -> str:
+def hash_text(*parts: str) -> str:
     """Stable hash of a member's raw text (profile + CV + bio), the cache key."""
     h = hashlib.sha256()
-    for p in parti:
+    for p in parts:
         h.update((p or "").encode("utf-8"))
         h.update(b"\x00")
     return h.hexdigest()
 
 
-def _prompt_batch(membri: list[dict]) -> str:
+def _prompt_batch(members: list[dict]) -> str:
     """Prompt for a batch of members: each has id + mechanical record + full
     profile text. The model corrects the record; returns JSON keyed by id."""
-    blocuri = []
-    for m in membri:
-        bloc = (
+    blocks = []
+    for m in members:
+        block = (
             f"### id: {m['id']}\n"
             f"record mecanic: {json.dumps(m.get('record', {}), ensure_ascii=False)}\n"
             f"text profil:\n{m['text']}"
         )
         if m.get("cv"):
-            bloc += f"\ndate CV:\n{m['cv']}"
-        blocuri.append(bloc)
-    corp = "\n\n".join(blocuri)
+            block += f"\ndate CV:\n{m['cv']}"
+        blocks.append(block)
+    body = "\n\n".join(blocks)
     return (
         "Esti un asistent de curatare a datelor pentru un site civic despre "
         "parlamentarii Romaniei. Pentru fiecare id ai un 'record mecanic' produs de "
@@ -138,17 +141,17 @@ def _prompt_batch(membri: list[dict]) -> str:
         "cu toate campurile din structura, completate cu ce ai gasit in record + text "
         "profil + date CV. Nu exista raspuns gol: chiar daca recordul era deja corect, "
         "il rescrii intreg.\n\n"
-        f"Parlamentari:\n{corp}\n\n"
+        f"Parlamentari:\n{body}\n\n"
         "Raspunde doar cu obiectul JSON keyed by id, cu toate id-urile."
     )
 
 
-def _valideaza(brut: dict, record: dict | None = None, uid: str | None = None,
-               sursa: str = "") -> dict:
+def _validate(raw: dict, record: dict | None = None, uid: str | None = None,
+              source: str = "") -> dict:
     """Keep only well-formed values — the model proposes, we verify.
 
     `record` is the mechanical record; used to guard the surname (the LLM may
-    strip a title but must not invent a different family name). `sursa` is
+    strip a title but must not invent a different family name). `source` is
     everything the model was given about this member (record + profile text +
     CV data): an official address is admitted only if it is written in there —
     the model builds `prenume.nume@cdep.ro` from the name when it finds none.
@@ -157,68 +160,68 @@ def _valideaza(brut: dict, record: dict | None = None, uid: str | None = None,
     out: dict = {}
 
     # name: accept only if the surname is unchanged (guard against hallucination)
-    nume = brut.get("nume")
-    prenume = brut.get("prenume")
-    if isinstance(nume, str) and nume.strip():
-        if not record.get("nume") or nume.strip().upper() == str(record["nume"]).upper():
-            out["nume"] = nume.strip()
-            if isinstance(prenume, str) and prenume.strip():
-                out["prenume"] = prenume.strip()
+    surname = raw.get("nume")
+    given = raw.get("prenume")
+    if isinstance(surname, str) and surname.strip():
+        if not record.get("nume") or surname.strip().upper() == str(record["nume"]).upper():
+            out["nume"] = surname.strip()
+            if isinstance(given, str) and given.strip():
+                out["prenume"] = given.strip()
 
     # group: only accept a known short group name
-    grup = brut.get("grup")
-    if isinstance(grup, str) and grup.strip() in GRUPURI:
-        out["grup"] = grup.strip()
+    group = raw.get("grup")
+    if isinstance(group, str) and group.strip() in GROUPS:
+        out["grup"] = group.strip()
 
-    if brut.get("afiliere") == "afiliat":
+    if raw.get("afiliere") == "afiliat":
         out["afiliere"] = "afiliat"
 
     # partid: never accept the group name as the party (group-as-party confusion)
-    partid = brut.get("partid")
-    if isinstance(partid, str) and partid.strip():
-        partid = partid.strip()
-        if not (record.get("grup") and partid == record["grup"]):
-            out["partid"] = partid
-    partid_mandat = brut.get("partid_mandat")
-    if isinstance(partid_mandat, str) and partid_mandat.strip():
-        out["partid_mandat"] = partid_mandat.strip()
+    party = raw.get("partid")
+    if isinstance(party, str) and party.strip():
+        party = party.strip()
+        if not (record.get("grup") and party == record["grup"]):
+            out["partid"] = party
+    mandate_party = raw.get("partid_mandat")
+    if isinstance(mandate_party, str) and mandate_party.strip():
+        out["partid_mandat"] = mandate_party.strip()
 
-    c = brut.get("contacts")
+    c = raw.get("contacts")
     if isinstance(c, dict):
         contacts: dict = {}
-        # emailuri: fiecare adresa propusa de model e validata inainte sa intre
-        # intr-un camp (oficial = doar domeniul camerei membrului)
-        altele = c.get("other_emails") if isinstance(c.get("other_emails"), list) else []
-        candidati = []
-        for email in (c.get("official_email"), *altele):
-            if (emailuri.valideaza(email, uid) == "oficial"
-                    and email.strip().lower() not in sursa.lower()):
-                log.warning("LLM: email oficial care nu apare in datele membrului, "
-                            "neadmis: %r (%s %s)", email, uid, record.get("nume", ""))
+        # emails: every address the model proposes is validated before it goes
+        # into a field (official = only the member's own chamber domain)
+        others = c.get("other_emails") if isinstance(c.get("other_emails"), list) else []
+        candidates = []
+        for email in (c.get("official_email"), *others):
+            if (emails.validate(email, uid) == "official"
+                    and email.strip().lower() not in source.lower()):
+                log.warning("LLM: official email that does not appear in the member's "
+                            "data, not admitted: %r (%s %s)", email, uid, record.get("nume", ""))
                 continue
-            candidati.append(email)
-        contacts["official_email"], contacts["other_emails"] = emailuri.admite(
-            candidati, uid, cine=record.get("nume", ""))
+            candidates.append(email)
+        contacts["official_email"], contacts["other_emails"] = emails.admit(
+            candidates, uid, who=record.get("nume", ""))
         contacts["offices"] = [
             o.strip() for o in (c.get("offices") or []) if isinstance(o, str) and o.strip()
         ]
-        # numerele raman cum le-a propus modelul; validarea + E164 se fac intr-un
-        # singur loc, la finalul build-ului (telefoane.normalizeaza)
+        # the numbers stay as the model proposed them; validation + E164 happen in
+        # one place, at the end of the build (phones.normalize)
         contacts["numbers"] = [
             n.strip() for n in (c.get("numbers") or [])
             if isinstance(n, str) and n.strip()
         ]
-        # linkuri: parsate — ce nu e URL se scoate, un "website" care e de fapt
-        # profil de retea sociala trece la socials, fiecare retea dupa host
+        # links: parsed — what is not a URL is dropped, a "website" that is really
+        # a social profile moves to socials, each network by its host
         contacts["website"] = c.get("website")
         contacts["socials"] = c.get("socials") if isinstance(c.get("socials"), list) else []
-        linkuri.normalizeaza(contacts, cine=record.get("nume", ""))
+        links.normalize(contacts, who=record.get("nume", ""))
 
         out["contacts"] = contacts
     return out
 
 
-def _e_rate_limit(e: Exception) -> bool:
+def _is_rate_limit(e: Exception) -> bool:
     return "429" in str(e) or "Too Many Requests" in str(e)
 
 
@@ -246,45 +249,45 @@ class LLMClient:
         resp.raise_for_status()
         return resp.json()
 
-    def rafineaza_batch(self, membri: list[dict]) -> dict[str, dict]:
+    def refine_batch(self, members: list[dict]) -> dict[str, dict]:
         """Correct a batch of member records in one request.
 
-        `membri`: [{"id": <uid>, "record": <mechanical record>, "text": <profile text>}].
+        `members`: [{"id": <uid>, "record": <mechanical record>, "text": <profile text>}].
         Returns {str(id): validated corrected fields} — only ids the model
         returned. ONE attempt, no sleeping: a transient error (503) raises and
         the caller retries it off the main loop (build's retry worker). Only a
         429 (quota exhausted) is handled here, by rotating to the next model.
         """
-        record_pentru = {str(m["id"]): m.get("record", {}) for m in membri}
-        # tot ce a primit modelul despre fiecare membru (vezi _valideaza: oficialul)
-        sursa_pentru = {
+        record_for = {str(m["id"]): m.get("record", {}) for m in members}
+        # everything the model was given about each member (see _validate: the official email)
+        source_for = {
             str(m["id"]): " ".join((json.dumps(m.get("record", {}), ensure_ascii=False),
                                     m.get("text") or "", m.get("cv") or ""))
-            for m in membri
+            for m in members
         }
-        continut = _prompt_batch(membri)
+        content = _prompt_batch(members)
         while True:
             i = self._i
             if i >= len(self.models):
-                raise RuntimeError("429: toate modelele si-au epuizat quota")
+                raise RuntimeError("429: all models have exhausted their quota")
             try:
                 data = self._post({
                     "model": self.models[i],
-                    "messages": [{"role": "user", "content": continut}],
+                    "messages": [{"role": "user", "content": content}],
                     "response_format": {"type": "json_object"},
                     "temperature": 0,
                 })
             except Exception as e:
-                if not _e_rate_limit(e):
+                if not _is_rate_limit(e):
                     raise
                 with self._lock:  # rotate once even if both threads hit the 429
                     if self._i == i:
                         self._i += 1
                 continue
-            brut = json.loads(data["choices"][0]["message"]["content"])
+            raw = json.loads(data["choices"][0]["message"]["content"])
             return {
-                str(idm): _valideaza(camp, record_pentru.get(str(idm)), uid=str(idm),
-                                     sursa=sursa_pentru.get(str(idm), ""))
-                for idm, camp in brut.items()
-                if isinstance(camp, dict)
+                str(idm): _validate(fields, record_for.get(str(idm)), uid=str(idm),
+                                    source=source_for.get(str(idm), ""))
+                for idm, fields in raw.items()
+                if isinstance(fields, dict)
             }

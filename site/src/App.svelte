@@ -2,56 +2,56 @@
   import SearchBox from './SearchBox.svelte'
   import Card from './Card.svelte'
 
-  let localitati = $state([])
-  let selectata = $state(null)
-  let date = $state(null)
-  let eroare = $state(null)
-  let seIncarca = $state(false)
+  let localities = $state([])
+  let selected = $state(null)
+  let data = $state(null)
+  let error = $state(null)
+  let loading = $state(false)
   let meta = $state(null)
-  let sigle = $state({}) // {nume partid -> cale logo}
+  let logos = $state({}) // {party name -> logo path}
 
-  async function incarca() {
+  async function load() {
     const r = await fetch('data/localitati.json')
-    localitati = await r.json()
+    localities = await r.json()
     fetch('data/meta.json')
       .then((r) => (r.ok ? r.json() : null))
       .then((m) => (meta = m))
       .catch(() => {})
     fetch('data/sigle/manifest.json')
       .then((r) => (r.ok ? r.json() : {}))
-      .then((s) => (sigle = s))
+      .then((s) => (logos = s))
       .catch(() => {})
-    // restaureaza selectia din hash (#<siruta>) — linkurile se pot da mai departe
+    // restore the selection from the hash (#<siruta>) — links can be shared
     const siruta = parseInt(location.hash.slice(1), 10)
     if (siruta >= 0) {
-      const loc = localitati.find((l) => l.siruta === siruta)
-      if (loc) alege(loc)
+      const loc = localities.find((l) => l.siruta === siruta)
+      if (loc) select(loc)
     }
   }
 
-  async function alege(loc) {
-    selectata = loc
+  async function select(loc) {
+    selected = loc
     location.hash = String(loc.siruta)
-    // analytics: path = hash-ul (unic/siruta), title citibil pt filtrare
+    // analytics: path = the hash (unique/siruta), readable title for filtering
     window.goatcounter?.count?.({
       path: location.pathname + location.hash,
       title: `${loc.nume} (${loc.judet})`,
     })
-    eroare = null
-    date = null
-    seIncarca = true
+    error = null
+    data = null
+    loading = true
     try {
       const r = await fetch(`data/parlamentari/${loc.judet}.json`)
       if (!r.ok) throw new Error(`HTTP ${r.status}`)
-      date = await r.json()
+      data = await r.json()
     } catch (e) {
-      eroare = 'Nu am putut încărca datele. Încearcă din nou.'
+      error = 'Nu am putut încărca datele. Încearcă din nou.'
     } finally {
-      seIncarca = false
+      loading = false
     }
   }
 
-  incarca()
+  load()
 </script>
 
 <main>
@@ -59,39 +59,39 @@
     <h1>Cine te reprezintă?</h1>
   </header>
 
-  <SearchBox {localitati} onselect={alege} />
+  <SearchBox {localities} onselect={select} />
 
-  {#if seIncarca}
-    <p class="stare">Se încarcă…</p>
-  {:else if eroare}
-    <p class="stare">{eroare}</p>
-  {:else if date}
-    <p class="circ">
-      Circumscripția nr. {date.circumscriptie.nr} — {date.circumscriptie.nume}
+  {#if loading}
+    <p class="status">Se încarcă…</p>
+  {:else if error}
+    <p class="status">{error}</p>
+  {:else if data}
+    <p class="constituency">
+      Circumscripția nr. {data.circumscriptie.nr} — {data.circumscriptie.nume}
     </p>
 
     <section>
       <h2>Deputați</h2>
-      <div class="lista">
-        {#each date.deputati as p}
-          <Card {p} {sigle} />
+      <div class="list">
+        {#each data.deputati as p}
+          <Card {p} {logos} />
         {/each}
       </div>
     </section>
 
     <section>
       <h2>Senatori</h2>
-      <div class="lista">
-        {#each date.senatori as p}
-          <Card {p} {sigle} />
+      <div class="list">
+        {#each data.senatori as p}
+          <Card {p} {logos} />
         {/each}
       </div>
     </section>
   {/if}
 
   <footer>
-    {#if date}
-      <span>Actualizat: {date.actualizat}</span>
+    {#if data}
+      <span>Actualizat: {data.actualizat}</span>
     {:else if meta}
       <span>Actualizat: {meta.actualizat?.slice(0, 10)}</span>
     {/if}
@@ -114,14 +114,14 @@
     font-size: 1.7rem;
   }
 
-  .stare {
+  .status {
     text-align: center;
-    color: var(--text-secundar);
+    color: var(--text-muted);
     padding: 2rem 0;
   }
 
-  .circ {
-    color: var(--text-secundar);
+  .constituency {
+    color: var(--text-muted);
     font-size: 0.9rem;
     padding: 1.2rem 0 0.4rem;
   }
@@ -135,7 +135,7 @@
     margin-bottom: 0.6rem;
   }
 
-  .lista {
+  .list {
     display: grid;
     gap: 0.7rem;
   }
@@ -143,7 +143,7 @@
   footer {
     margin-top: 2.5rem;
     text-align: center;
-    color: var(--text-secundar);
+    color: var(--text-muted);
     font-size: 0.8rem;
   }
 </style>

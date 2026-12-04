@@ -34,34 +34,34 @@ class Fetcher:
     def _session_post(self, url: str, data: dict, **kw):
         return self._session.post(url, data=data, timeout=self.timeout, **kw)
 
-    def _politete(self):
-        de_asteptat = self._last + self.delay - time.monotonic()
-        if de_asteptat > 0:
-            time.sleep(de_asteptat)
+    def _throttle(self):
+        wait = self._last + self.delay - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
         self._last = time.monotonic()
 
-    def _cu_retry(self, fa_request, url: str, metoda: str = "GET"):
-        ultima_eroare: Exception | None = None
-        for incercare in range(self.retries):
-            self._politete()
+    def _with_retry(self, do_request, url: str, method: str = "GET"):
+        last_error: Exception | None = None
+        for attempt in range(self.retries):
+            self._throttle()
             try:
                 self.stats["requests"] += 1
-                resp = fa_request()
+                resp = do_request()
                 resp.raise_for_status()
-                # fiecare request (nivel DEBUG -> in logfile; pe consola doar cu --stdout)
-                log.debug("%s %s -> %d (%d octeti)", metoda, url, resp.status_code, len(resp.content))
+                # every request (DEBUG level -> in the logfile; on the console only with --stdout)
+                log.debug("%s %s -> %d (%d bytes)", method, url, resp.status_code, len(resp.content))
                 return resp
-            except Exception as e:  # retry pe orice: HTTP >= 400, timeout, DNS
-                ultima_eroare = e
-                if incercare < self.retries - 1:
+            except Exception as e:  # retry on anything: HTTP >= 400, timeout, DNS
+                last_error = e
+                if attempt < self.retries - 1:
                     self.stats["retries"] += 1
-                    log.warning("retry %d/%d %s (%s)", incercare + 2, self.retries, url, e)
-                time.sleep(2**incercare)  # backoff: 1s, 2s, 4s
-        log.error("abandonat dupa %d incercari: %s (%s)", self.retries, url, ultima_eroare)
-        raise ultima_eroare
+                    log.warning("retry %d/%d %s (%s)", attempt + 2, self.retries, url, e)
+                time.sleep(2**attempt)  # backoff: 1s, 2s, 4s
+        log.error("gave up after %d attempts: %s (%s)", self.retries, url, last_error)
+        raise last_error
 
     def get(self, url: str, **kw):
-        return self._cu_retry(lambda: self._session_get(url, **kw), url, "GET")
+        return self._with_retry(lambda: self._session_get(url, **kw), url, "GET")
 
     def post(self, url: str, data: dict, **kw):
-        return self._cu_retry(lambda: self._session_post(url, data, **kw), url, "POST")
+        return self._with_retry(lambda: self._session_post(url, data, **kw), url, "POST")

@@ -1,7 +1,7 @@
 <script>
-  let { localitati, onselect } = $props()
+  let { localities, onselect } = $props()
 
-  const JUDETE = {
+  const COUNTIES = {
     AB: 'Alba', AR: 'Arad', AG: 'Argeș', BC: 'Bacău', BH: 'Bihor',
     BN: 'Bistrița-Năsăud', BT: 'Botoșani', BV: 'Brașov', BR: 'Brăila',
     BZ: 'Buzău', CS: 'Caraș-Severin', CL: 'Călărași', CJ: 'Cluj',
@@ -12,13 +12,13 @@
     SB: 'Sibiu', SV: 'Suceava', TR: 'Teleorman', TM: 'Timiș', TL: 'Tulcea',
     VS: 'Vaslui', VL: 'Vâlcea', VN: 'Vrancea', B: 'București', DIA: 'Diaspora',
   }
-  const judNume = (cod) => JUDETE[cod] ?? cod
+  const countyName = (code) => COUNTIES[code] ?? code
 
   let query = $state('')
-  let activ = $state(-1)
-  let deschis = $state(false)
+  let active = $state(-1)
+  let open = $state(false)
 
-  function normalizeaza(s) {
+  function normalize(s) {
     return s
       .normalize('NFKD')
       .replace(/[̀-ͯ]/g, '')
@@ -26,82 +26,82 @@
       .trim()
   }
 
-  // toate cuvintele din query trebuie sa fie prefixe de cuvinte din localitate:
+  // every word of the query must be a prefix of a word in the locality:
   // "sector 5" -> "bucuresti sectorul 5", "cluj nap" -> "cluj-napoca".
-  // Prioritate: potrivirile de la inceputul numelui, apoi restul.
-  function sePotriveste(cauta, tokens) {
-    const cuvinte = cauta.split(/[\s-]+/)
-    return tokens.every((t) => cuvinte.some((c) => c.startsWith(t)))
+  // Priority: the matches at the start of the name, then the rest.
+  function matches(search, tokens) {
+    const words = search.split(/[\s-]+/)
+    return tokens.every((t) => words.some((c) => c.startsWith(t)))
   }
 
-  // treapta de potrivire: exact (0) > prefix (1) > substring/token (2)
-  function treapta(cauta, q) {
-    if (cauta === q) return 0
-    if (cauta.startsWith(q)) return 1
+  // match tier: exact (0) > prefix (1) > substring/token (2)
+  function tier(search, q) {
+    if (search === q) return 0
+    if (search.startsWith(q)) return 1
     return 2
   }
 
-  let rezultate = $derived.by(() => {
-    const q = normalizeaza(query)
+  let results = $derived.by(() => {
+    const q = normalize(query)
     if (q.length < 2) return []
     const tokens = q.split(/[\s-]+/).filter(Boolean)
-    const match = localitati.filter((l) => sePotriveste(l.cauta, tokens))
+    const match = localities.filter((l) => matches(l.cauta, tokens))
     match.sort((a, b) => {
-      const ta = treapta(a.cauta, q)
-      const tb = treapta(b.cauta, q)
+      const ta = tier(a.cauta, q)
+      const tb = tier(b.cauta, q)
       if (ta !== tb) return ta - tb
-      // in aceeasi treapta: mai urban intai (rang mic = oras), apoi alfabetic
+      // in the same tier: more urban first (low rang = city), then alphabetical
       if ((a.rang ?? 99) !== (b.rang ?? 99)) return (a.rang ?? 99) - (b.rang ?? 99)
       return a.nume.localeCompare(b.nume)
     })
     return match.slice(0, 12)
   })
 
-  function alege(loc) {
+  function select(loc) {
     query = `${loc.nume} (${loc.judet})`
-    deschis = false
-    activ = -1
+    open = false
+    active = -1
     onselect(loc)
   }
 
   function onkeydown(e) {
-    if (!deschis || rezultate.length === 0) return
+    if (!open || results.length === 0) return
     if (e.key === 'ArrowDown') {
       e.preventDefault()
-      activ = (activ + 1) % rezultate.length
+      active = (active + 1) % results.length
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
-      activ = (activ - 1 + rezultate.length) % rezultate.length
-    } else if (e.key === 'Enter' && activ >= 0) {
+      active = (active - 1 + results.length) % results.length
+    } else if (e.key === 'Enter' && active >= 0) {
       e.preventDefault()
-      alege(rezultate[activ])
+      select(results[active])
     } else if (e.key === 'Escape') {
-      deschis = false
+      open = false
     }
   }
 </script>
 
-<div class="cautare">
+<div class="search">
   <input
     type="text"
     placeholder="Scrie localitatea ta…"
     bind:value={query}
-    oninput={() => { deschis = true; activ = -1 }}
+    oninput={() => { open = true; active = -1 }}
     onkeydown={onkeydown}
-    onfocus={() => (deschis = true)}
+    onfocus={() => (open = true)}
     aria-label="Caută localitatea"
     autocomplete="off"
   />
-  {#if deschis && rezultate.length > 0}
-    <ul class="sugestii">
-      {#each rezultate as loc, i}
+  {#if open && results.length > 0}
+    <ul class="suggestions">
+      {#each results as loc, i}
         <li>
           <button
-            class:activ={i === activ}
-            onmousedown={(e) => { e.preventDefault(); alege(loc) }}
+            class:active={i === active}
+            onmousedown={(e) => { e.preventDefault(); select(loc) }}
           >
-            <span class="loc-nume">{loc.nume}</span>
-            <span class="judet">{judNume(loc.judet)} ({loc.judet})</span>
+            <span class="loc-name">{loc.nume}</span>
+            <span class="county">{countyName(loc.judet)} ({loc.judet})</span>
           </button>
         </li>
       {/each}
@@ -110,7 +110,7 @@
 </div>
 
 <style>
-  .cautare {
+  .search {
     position: relative;
     width: 100%;
   }
@@ -119,11 +119,11 @@
     width: 100%;
     font-size: 1.15rem;
     padding: 0.9rem 1.1rem;
-    border: 1px solid var(--bordura);
+    border: 1px solid var(--border);
     border-radius: 12px;
     background: var(--card);
     color: var(--text);
-    box-shadow: var(--umbra);
+    box-shadow: var(--shadow);
     outline: none;
   }
 
@@ -131,20 +131,20 @@
     border-color: var(--accent);
   }
 
-  .sugestii {
+  .suggestions {
     position: absolute;
     z-index: 10;
     width: 100%;
     margin-top: 0.4rem;
     list-style: none;
     background: var(--card);
-    border: 1px solid var(--bordura);
+    border: 1px solid var(--border);
     border-radius: 12px;
-    box-shadow: var(--umbra);
+    box-shadow: var(--shadow);
     overflow: hidden;
   }
 
-  .sugestii button {
+  .suggestions button {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -159,29 +159,29 @@
     cursor: pointer;
   }
 
-  .loc-nume {
+  .loc-name {
     font-weight: 500;
   }
 
-  .sugestii button:hover,
-  .sugestii button.activ {
+  .suggestions button:hover,
+  .suggestions button.active {
     background: var(--accent);
     color: #fff;
   }
 
-  /* judetul: badge clar, mereu vizibil */
-  .judet {
+  /* the county: a clear badge, always visible */
+  .county {
     flex-shrink: 0;
     padding: 0.15rem 0.55rem;
     border-radius: 999px;
-    background: var(--bordura);
-    color: var(--text-secundar);
+    background: var(--border);
+    color: var(--text-muted);
     font-size: 0.8rem;
     font-weight: 600;
   }
 
-  .sugestii button:hover .judet,
-  .sugestii button.activ .judet {
+  .suggestions button:hover .county,
+  .suggestions button.active .county {
     background: rgba(255, 255, 255, 0.25);
     color: #fff;
   }

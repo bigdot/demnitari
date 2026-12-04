@@ -1,12 +1,12 @@
 name: Deploy
 
-# Publica pe GitHub Pages din master. Cronul re-scrapeaza datele saptamanal; un
-# push de cod refoloseste ultimul scrape din cache (deploy rapid, fara re-scrape).
+# Publishes to GitHub Pages from master. The cron re-scrapes the data weekly; a
+# code push reuses the last scrape from the cache (fast deploy, no re-scrape).
 on:
   push:
     branches: [master]
   schedule:
-    - cron: "22 4 * * 2" # saptamanal, martea la 04:22 UTC (GitHub il porneste cu ore intarziere)
+    - cron: "22 4 * * 2" # weekly, Tuesdays at 04:22 UTC (GitHub starts it hours late)
   workflow_dispatch:
 
 permissions:
@@ -14,7 +14,7 @@ permissions:
   pages: write
   id-token: write
 
-# un singur deploy odata; nu anulam unul in curs
+# one deploy at a time; we don't cancel one in progress
 concurrency:
   group: pages
   cancel-in-progress: false
@@ -34,13 +34,14 @@ jobs:
 
       - run: uv sync
 
-      # datele scrapate (site/data) se pastreaza intre rulari, cheie unica pe
-      # rulare + restore pe prefix -> restaureaza ultimul scrape disponibil
-      - name: Restore date
-        id: date
+      # the scraped data (site/data) is kept between runs, unique key per run +
+      # restore on prefix -> restores the last available scrape.
+      # The key prefix stays `date-` so the existing caches keep matching.
+      - name: Restore data
+        id: data
         uses: actions/cache/restore@v4
         with:
-          # doar ce scrapeaza (localitati.json e versionat, vine din checkout)
+          # only what gets scraped (localitati.json is versioned, comes from the checkout)
           path: |
             site/data/parlamentari
             site/data/meta.json
@@ -48,29 +49,29 @@ jobs:
           key: date-${{ github.run_id }}
           restore-keys: date-
 
-      # scrape doar la cron / manual / prima data (cache gol); push-ul de cod
-      # refoloseste datele restaurate. Sursele (cdep/senat) blocheaza IP-urile
-      # de datacenter ale runnerului -> scrapem printr-un tunel WireGuard (exit RO).
+      # scrape only on cron / manual / the first time (empty cache); a code push
+      # reuses the restored data. The sources (cdep/senat) block the runner's
+      # datacenter IPs -> we scrape through a WireGuard tunnel (RO exit).
       - name: Install scrape deps
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.date.outputs.cache-matched-key == ''
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.data.outputs.cache-matched-key == ''
         run: sudo apt-get update && sudo apt-get install -y wireguard-tools just
 
       - name: Scrape
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.date.outputs.cache-matched-key == ''
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.data.outputs.cache-matched-key == ''
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           WG_CONF: ${{ secrets.WG_CONF }}
         run: |
           set +e
-          # --- tunel WireGuard, SPLIT: prin el merg doar sursele care blocheaza
-          # runnerul. Restul (GitHub — inclusiv streamul de loguri al runnerului,
-          # Gemini, DNS) ramane direct; cu 0.0.0.0/0 runnerul isi pierdea legatura
-          # cu GitHub cat timp tunelul era sus. WG_CONF nu are voie sa aiba DNS:
-          # wg-quick ar cere resolvconf (lipsa pe Ubuntu 24.04), si oricum folosim
-          # DNS-ul runnerului.
+          # --- WireGuard tunnel, SPLIT: only the sources that block the runner go
+          # through it. The rest (GitHub — including the runner's log stream,
+          # Gemini, DNS) stays direct; with 0.0.0.0/0 the runner lost its link to
+          # GitHub while the tunnel was up. WG_CONF must not have DNS: wg-quick
+          # would require resolvconf (missing on Ubuntu 24.04), and we use the
+          # runner's DNS anyway.
           IPS=$(getent ahostsv4 www.cdep.ro www.senat.ro | awk '{print $1"/32"}' | sort -u | paste -sd,)
-          [ -n "$IPS" ] || { echo "::error::nu pot rezolva cdep/senat"; exit 1; }
-          echo "prin tunel: $IPS"
+          [ -n "$IPS" ] || { echo "::error::cannot resolve cdep/senat"; exit 1; }
+          echo "through the tunnel: $IPS"
           if printf '%s' "$WG_CONF" | grep -q '^[[:space:]]*DNS'; then
             echo "::error::wg conf must not have DNS"
             exit 1
@@ -79,29 +80,29 @@ jobs:
           printf '%s' "$WG_CONF" | sed "s#^[[:space:]]*AllowedIPs.*#AllowedIPs = $IPS#" \
             | sudo tee /etc/wireguard/wg0.conf >/dev/null
           sudo chmod 600 /etc/wireguard/wg0.conf
-          sudo wg-quick up wg0 || { echo "::error::tunel WireGuard esuat"; exit 1; }
+          sudo wg-quick up wg0 || { echo "::error::WireGuard tunnel failed"; exit 1; }
           trap 'sudo wg-quick down wg0 || true' EXIT
-          curl -sS --max-time 30 -o /dev/null -w "cdep prin tunel: HTTP %{http_code} in %{time_total}s\n" \
-            "https://www.cdep.ro/" || { echo "::error::cdep inaccesibil prin tunel"; exit 1; }
-          # --- scrape (cu retry pe 503) ---
+          curl -sS --max-time 30 -o /dev/null -w "cdep through the tunnel: HTTP %{http_code} in %{time_total}s\n" \
+            "https://www.cdep.ro/" || { echo "::error::cdep unreachable through the tunnel"; exit 1; }
+          # --- scrape (with retry on 503) ---
           just scrape; code=$?
           n=0
           while [ "$code" -eq 2 ] && [ "$n" -lt 3 ]; do
             n=$((n + 1))
-            echo "::warning::scrape incomplet (503?), retry $n dupa 2 min"
+            echo "::warning::scrape incomplete (503?), retry $n after 2 min"
             sleep 120
             just scrape --continue; code=$?
           done
-          # publicam doar la 0 (complet) sau 2 (partial, baseline mecanic valid);
-          # orice altceva (1 = esec, 130 = intrerupt...) opreste job-ul
+          # we publish only on 0 (complete) or 2 (partial, valid mechanical baseline);
+          # anything else (1 = failure, 130 = interrupted...) stops the job
           if [ "$code" -ne 0 ] && [ "$code" -ne 2 ]; then
-            echo "::error::scrape esuat (exit $code) — nu publicam"
+            echo "::error::scrape failed (exit $code) — not publishing"
             exit "$code"
           fi
           exit 0
 
-      - name: Save date
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.date.outputs.cache-matched-key == ''
+      - name: Save data
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.data.outputs.cache-matched-key == ''
         uses: actions/cache/save@v4
         with:
           path: |
@@ -115,7 +116,7 @@ jobs:
           cd site
           npm ci
           npm run build
-          echo demnitari.ro > dist/CNAME  # tine domeniul custom intre deploy-uri
+          echo demnitari.ro > dist/CNAME  # keeps the custom domain between deploys
 
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

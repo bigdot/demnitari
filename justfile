@@ -1,23 +1,23 @@
 # demnitari — daily data build + frontend
 
-# scrie site/data/parlamentari/*.json + meta.json (~17 min, ~1000 requesturi la 1/sec)
-# `just scrape` = daily; `just scrape --continue` = reia partialul zilei;
-# `just scrape --all` = forteaza tot (ignora cache-ul). Receipt-ul sta in run/.
+# writes site/data/parlamentari/*.json + meta.json (~17 min, ~1000 requests at 1/sec)
+# `just scrape` = daily; `just scrape --continue` = resume the day's partial run;
+# `just scrape --all` = force everything (ignore the cache). The receipt lives in run/.
 scrape *args:
     uv run python -m scrapers {{args}}
 
-# construieste site/data/localitati.json din nomenclatorul SIRUTA
+# builds site/data/localitati.json from the SIRUTA nomenclature
 fetch-addresses:
-    uv run python -m scrapers.localitati
+    uv run python -m scrapers.localities
 
-# ruleaza testele (pytest, offline cu fixtures)
+# runs the tests (pytest, offline with fixtures)
 test *args:
     uv run pytest {{args}}
 
-# sterge starea de scrape (run/) + datele generate; pastreaza localitati.json (versionat)
+# deletes the scrape state (run/) + the generated data; keeps localitati.json (versioned)
 clean:
     rm -rf run/ site/data/parlamentari site/data/sigle site/data/meta.json
 
-# dev server pentru frontend (Vite)
+# dev server for the frontend (Vite)
 serve:
     cd site && npm run dev

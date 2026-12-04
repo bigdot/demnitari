@@ -8,7 +8,7 @@ not URLs. Getting the biography takes two requests:
      fields (__VIEWSTATE, __EVENTVALIDATION, ...) with extract_postback_fields()
   2. POST the same URL with those fields plus
      __EVENTTARGET=ctl00$B_Center$Repeater14$ctl00$lnkBiog
-     -> the response HTML contains the CV, parsed by parse_biografie()
+     -> the response HTML contains the CV, parsed by parse_biography()
 
 The biography sections are label/value table pairs; the ones we need:
   "Contact în teritoriu"    -> local office addresses, one per line, each
@@ -22,16 +22,16 @@ import re
 
 from bs4 import BeautifulSoup
 
-from scrapers import emailuri, telefoane
+from scrapers import emails, phones
 
-BIOGRAFIE_EVENTTARGET = "ctl00$B_Center$Repeater14$ctl00$lnkBiog"
+BIOGRAPHY_EVENTTARGET = "ctl00$B_Center$Repeater14$ctl00$lnkBiog"
 
 _HIDDEN = ("__VIEWSTATE", "__VIEWSTATEGENERATOR", "__EVENTVALIDATION")
 
 
 def extract_postback_fields(html: str) -> dict[str, str]:
     """Hidden WebForms fields needed to replay the Biografie postback."""
-    fields = {"__EVENTTARGET": BIOGRAFIE_EVENTTARGET, "__EVENTARGUMENT": ""}
+    fields = {"__EVENTTARGET": BIOGRAPHY_EVENTTARGET, "__EVENTARGUMENT": ""}
     for name in _HIDDEN:
         m = re.search(r'id="%s" value="([^"]*)"' % name, html)
         if m:  # senat.ro has EventValidation disabled — omit absent fields
@@ -39,59 +39,59 @@ def extract_postback_fields(html: str) -> dict[str, str]:
     return fields
 
 
-def _linii_dupa_eticheta(soup: BeautifulSoup, eticheta: str, max_linii: int = 20) -> list[str]:
+def _lines_after_label(soup: BeautifulSoup, label: str, max_lines: int = 20) -> list[str]:
     """Visible text lines that follow a section label, up to the next label."""
-    nod = soup.find(string=re.compile(re.escape(eticheta)))
-    if not nod:
+    node = soup.find(string=re.compile(re.escape(label)))
+    if not node:
         return []
-    linii = []
-    for element in nod.find_parent("table").find_all_next(string=True):
+    lines = []
+    for element in node.find_parent("table").find_all_next(string=True):
         text = element.strip()
-        if not text or text == eticheta:
+        if not text or text == label:
             continue
         if element.find_parent("script") or element.find_parent("style"):
             break  # sections end where the page scripts begin
-        linii.append(text)
-        if len(linii) >= max_linii:
+        lines.append(text)
+        if len(lines) >= max_lines:
             break
-    return linii
+    return lines
 
 
-def parse_biografie(html: str) -> dict:
+def parse_biography(html: str) -> dict:
     """Contact data from the Biografie postback response."""
     soup = BeautifulSoup(html, "lxml")
     bio: dict = {"email": None, "telefon": None, "birouri": []}
 
-    for linie in _linii_dupa_eticheta(soup, "Contact în teritoriu"):
-        if linie.startswith("- "):
-            bio["birouri"].append(linie[2:].strip())
+    for line in _lines_after_label(soup, "Contact în teritoriu"):
+        if line.startswith("- "):
+            bio["birouri"].append(line[2:].strip())
         else:
             break  # first non-address line = next section
 
-    for linie in _linii_dupa_eticheta(soup, "Coordonate de contact"):
+    for line in _lines_after_label(soup, "Coordonate de contact"):
         if bio["email"] is None:
-            gasite = emailuri.gaseste(linie)
-            if gasite:
-                bio["email"] = gasite[0]
+            found = emails.find(line)
+            if found:
+                bio["email"] = found[0]
         if bio["telefon"] is None:
-            gasite = telefoane.gaseste(linie)
-            if gasite:
-                bio["telefon"] = gasite[0]
+            found = phones.find(line)
+            if found:
+                bio["telefon"] = found[0]
         if bio["email"] and bio["telefon"]:
             break
 
     return bio
 
 
-def parse_lista_senatori(html: str) -> list[dict]:
+def parse_senator_list(html: str) -> list[dict]:
     """Senators from FisaSenatori.aspx: [{"guid": ..., "nume": ...}].
 
     The page repeats each senator card in several groupings (alphabetical,
     by group, ...), so dedup by GUID. Names render as "NUME Prenume".
     """
-    vazuti: dict[str, str] = {}
+    seen: dict[str, str] = {}
     for m in re.finditer(
         r"FisaSenator\.aspx\?ParlamentarID=([0-9a-fA-F-]+)'>([^<]+)</a>", html
     ):
-        vazuti.setdefault(m.group(1).lower(), m.group(2).strip())
-    return [{"guid": g, "nume": n} for g, n in vazuti.items()]
+        seen.setdefault(m.group(1).lower(), m.group(2).strip())
+    return [{"guid": g, "nume": n} for g, n in seen.items()]
