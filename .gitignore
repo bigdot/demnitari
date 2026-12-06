@@ -12,6 +12,9 @@ site/dist/
 tmp/
 run/
 
+# local session notes, not part of the project
+CLAUDING_REPORT.md
+
 # generated data (scraped in CI + built into the Pages artifact; not versioned)
 # EXCEPTION: localitati.json (SIRUTA nomenclature, reference table) is versioned —
 # data.gov.ro blocks the GitHub runner's IP, so CI cannot download it
